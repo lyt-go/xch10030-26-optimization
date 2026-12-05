@@ -72,6 +72,9 @@ class BaseModuleService:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        blocked = self._check_action(entry, action)
+        if blocked:
+            return None, blocked
         target = self.ACTION_RULES.get(action)
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
@@ -87,6 +90,10 @@ class BaseModuleService:
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
         return entry, f"{self.ENTITY}已{action}"
+
+    def _check_action(self, entry: dict[str, Any], action: str) -> str | None:
+        """动作前置业务门禁，领域服务可覆写；返回消息表示拒绝，None 表示放行。"""
+        return None
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

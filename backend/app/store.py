@@ -1,4 +1,11 @@
-"""Durable module records; a write transaction holds its snapshot through validation."""
+"""Durable module records; a write transaction holds its snapshot through validation.
+
+`edit_many` extends the same guarantee across several modules, so an insurance
+reconciliation can update the gap case, its evidence and the loan receipt in one
+SQLite `BEGIN IMMEDIATE` transaction. That is what makes concurrent warehouse
+submissions and repeated receipt postings safe: the second writer sees the first
+writer's committed rows, not a stale snapshot.
+"""
 
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
@@ -15,6 +22,7 @@ class Store:
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        self.active_batch = ContextVar("workbench_batch_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -45,6 +53,29 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def edit_many(self, modules):
+        """Hold one write transaction across several modules.
+
+        Rows for every requested module are read inside the same immediate
+        transaction, so checks made by the caller and writes it performs cannot
+        interleave with another request touching the same gap case.
+        """
+        names = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            records = {name: self.read(db, name) for name in names}
+            token = self.active_batch.set((db, records))
+            try:
+                yield records
+                for name in names:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records[name], ensure_ascii=False), name),
+                    )
+            finally:
+                self.active_batch.reset(token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
@@ -53,9 +84,15 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
-        return sorted(SEED_ROWS)
+        return sorted(name for name in SEED_ROWS if not name.startswith("_"))
 
     def rows(self, module):
+        batch = self.active_batch.get()
+        if batch:
+            db, records = batch
+            if module in records:
+                return records[module]
+            return self.read(db, module)
         active = self.active.get()
         if active:
             db, current, records = active
@@ -72,6 +109,8 @@ class Store:
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key.startswith("_"):
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(

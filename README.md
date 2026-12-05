@@ -11,14 +11,18 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
+│   ├── src/views/InsuranceReconcileView.vue  保险核对与缺保恢复
 │   ├── src/data/modules.ts              18个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
-│   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
-│   ├── app/services/<key>.py    每个模块独立领域逻辑
-│   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   ├── app/routers/resource.py    通用查询/导出/登记/动作接口
+│   ├── app/routers/reconcile.py   保险核对、补保回执、正式延期接口
+│   ├── app/services/<key>.py      每个模块独立领域逻辑
+│   ├── app/services/reconciliation.py  保险核对领域服务
+│   ├── app/services/base.py       共享服务骨架
+│   ├── app/store.py               SQLite 数据仓库与单事务多表写入
+│   └── tests/                     保险核对回归测试
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -68,6 +72,37 @@ npm run dev
 | 年度报告 | `annual_report` | 保护年报 | 报告年份、保护项目、完成数量 |
 | 设备校准 | `equipment_calib` | 计量档案 | 设备名称、设备型号、校准参数 |
 | 标准管理 | `standard_reg` | 标准文献 | 标准编号、标准名称、发布机构 |
+
+## 保险核对与缺保恢复
+
+青铜鼎借出末三天缺保时，先在「保险核对」页（`/insurance-reconcile`）出缺保核对单：
+
+- 缺保期间外借仍可继续整理、登记交接材料；正式借出与正式延期只在实际承保期限内办成。
+- 新旧承保公司签返件按「回执编号」登记；同一回执重投只累加重投次数，按原缺口核销，不重复计费。
+- 同一缺口只采用一份有效依据、形成一份有效费用确认；已随交接材料发出的承诺优先，
+  另一份标记为「未采用-重复覆盖」并作废其费用。
+- 采用依据与费用在 SQLite 单事务内校验，库房并发提交新旧签返件不会出现双份有效扣费。
+- 原借出回执追加延期资料后，`原始保险区间` 与两次 `原交接时间` 保持不变、仍可查询。
+
+主要接口：
+
+```text
+GET  /api/reconcile/overview
+GET  /api/reconcile/cases
+GET  /api/reconcile/cases/{id}                 # 含缺保核对单、回执、费用、final、后续状态
+POST /api/reconcile/cases/{id}/receipts        # 接收签返件（按回执编号幂等）
+POST /api/reconcile/cases/{id}/adopt           # 显式采用唯一有效依据
+POST /api/reconcile/cases/{id}/finalize        # 结束保险核对，确定盖章险期与唯一正式费用
+GET  /api/reconcile/loan-receipts/{id}         # 原借出凭据（原始保险区间、原交接时间）
+POST /api/reconcile/loan-receipts/{id}/handover-materials   # 缺保期间继续收材料
+POST /api/reconcile/loan-receipts/{id}/formal-extension     # 正式延期，查出采用依据
+```
+
+回归测试：
+
+```bash
+cd backend && .venv/bin/python -m unittest discover -s tests
+```
 
 ## 约定
 
